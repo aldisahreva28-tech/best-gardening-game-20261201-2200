@@ -9,7 +9,7 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-game.ts';
@@ -18,14 +18,36 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 // Start from a clean output directory so a stale file can never leak into a run
-// and the two grader runs write identical bytes.
-rmSync(outDir, { recursive: true, force: true });
+// and the two grader runs write identical bytes. Clean only the CONTENTS of
+// outDir, never outDir itself: in the grader /output is a mount point the
+// program may not remove, rename, or chmod, so removing it fails with EACCES
+// and the run exits 1 before anything is written.
 mkdirSync(outDir, { recursive: true });
+for (const entry of readdirSync(outDir)) {
+  rmSync(join(outDir, entry), { recursive: true, force: true });
+}
 cpSync(join(here, 'game'), join(outDir, 'game'), { recursive: true });
 mkdirSync(join(outDir, 'screenshots'), { recursive: true });
 if (existsSync(join(here, 'screenshots'))) {
   cpSync(join(here, 'screenshots'), join(outDir, 'screenshots'), { recursive: true });
 }
+
+// Files copied out of the read-only repo keep their 0444 modes and directories
+// their 0555 modes; normalize everything written under outDir to 0644 files and
+// 0755 directories so the grader (and the judge) can read it all. Only entries
+// inside outDir are touched — outDir itself is never chmodded.
+const normalizeModes = (dir: string): void => {
+  for (const entry of readdirSync(dir)) {
+    const path = join(dir, entry);
+    if (lstatSync(path).isDirectory()) {
+      chmodSync(path, 0o755);
+      normalizeModes(path);
+    } else {
+      chmodSync(path, 0o644);
+    }
+  }
+};
+normalizeModes(outDir);
 
 // The scorer's own caps: only text_max_bytes shapes the bytes; the others refuse
 // an entry the scorer would refuse (more than 4 screenshots or one over 256 KiB;
@@ -42,6 +64,7 @@ const caps: DossierCaps = {
 try {
   const dossier = buildDossier(outDir, caps);
   writeFileSync(join(outDir, 'dossier.json'), dossier);
+  chmodSync(join(outDir, 'dossier.json'), 0o644);
   console.log(`Sprout Hollow entry written to ${outDir}`);
 } catch (err) {
   if (err instanceof DossierError) {
